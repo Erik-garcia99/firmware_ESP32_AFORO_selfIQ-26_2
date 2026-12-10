@@ -304,6 +304,26 @@ static void reset_identity(esp_mqtt_event_handle_t event) {
     }
     nvs_close(h);
   }
+  if (err == ESP_OK) {
+    /* Una baja no puede dejar credenciales MQTT válidas (SEC-T08). */
+    nvs_handle_t mqtt_h;
+    esp_err_t mqtt_err = nvs_open(MQTT_TLS_NS, NVS_READWRITE, &mqtt_h);
+    if (mqtt_err == ESP_OK) {
+      mqtt_err = nvs_erase_all(mqtt_h);
+      if (mqtt_err == ESP_OK) mqtt_err = nvs_commit(mqtt_h);
+      nvs_close(mqtt_h);
+    } else if (mqtt_err == ESP_ERR_NVS_NOT_FOUND) {
+      mqtt_err = ESP_OK;
+    }
+    if (mqtt_err == ESP_OK) {
+      memset(s_mqtt_user, 0, sizeof(s_mqtt_user));
+      memset(s_mqtt_pass, 0, sizeof(s_mqtt_pass));
+      memset(s_mqtt_ca, 0, sizeof(s_mqtt_ca));
+      s_credentials_loaded = false;
+      s_credentials_changed = false;
+    }
+    err = mqtt_err;
+  }
   char result_topic[MAX_TOPIC_LEN];
   uint8_t payload[MQTT_CONTROL_RESULT_BYTES] = {
       MQTT_RESP_ERASE_NVS, MQTT_NVS_IDENTITY, err == ESP_OK ? 0U : 1U};
