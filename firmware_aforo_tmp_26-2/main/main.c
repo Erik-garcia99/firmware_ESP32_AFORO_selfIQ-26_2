@@ -34,6 +34,7 @@
 #include "modules/MQTT/mqtt_lib.h"
 #include "modules/DHT11/dht11_lib.h"
 #include "modules/HLK-LD2450/ld2450.h"
+#include "modules/BATTERY/battery_lib.h"
 
 /* Globals kept for the existing TCP library; recovery exchanges below have a
  * private socket and never run recv_task concurrently on that socket. */
@@ -230,6 +231,11 @@ void app_main(void) {
                   LD2450_TELEMETRY_TASK_STACK_BYTES, NULL,
                   LD2450_TELEMETRY_TASK_PRIORITY, NULL) != pdPASS){
     ESP_LOGE(TAG, "[LD2450] no se pudo crear tarea de telemetria");
+  }
+
+  if (xTaskCreate(battery_task, "battery", BATTERY_TASK_STACK_BYTES,
+                  NULL, BATTERY_TASK_PRIORITY, NULL) != pdPASS){
+    ESP_LOGE(TAG, "[BATTERY] no se pudo crear tarea");
   }
     
 

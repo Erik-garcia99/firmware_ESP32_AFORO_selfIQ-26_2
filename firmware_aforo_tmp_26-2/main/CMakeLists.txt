@@ -6,6 +6,7 @@ idf_component_register(
         "modules/MQTT/mqtt_lib.c"
         "modules/DHT11/dht11_lib.c"
         "modules/HLK-LD2450/ld2450.c"
+        "modules/BATTERY/battery_lib.c"
 
     INCLUDE_DIRS
         "."
@@ -14,6 +15,7 @@ idf_component_register(
         "modules/MQTT"
         "modules/DHT11/"
         "modules/HLK-LD2450"
+        "modules/BATTERY"
 
     REQUIRES
         mdns
@@ -25,4 +27,5 @@ idf_component_register(
         espressif__mqtt
         esp_driver_gpio
         esp_driver_uart
+        esp_adc
 )
