@@ -21,6 +21,8 @@
 #include<global.h>
 #include "modules/MQTT/mqtt_lib.h"
 #include "modules/WIFI/wifi_lib.h"
+#include "mqtt_pending.h"
+#include "modules/HLK-LD2450/ld2450.h"
 
 
 static const char *TAG = "selfiq_mqtt";
@@ -38,6 +40,7 @@ static bool s_reply_ready = false;
 static int s_reply_sub_id = -1;
 static volatile bool s_mqtt_connected = false;
 static TaskHandle_t s_retry_task = NULL;
+static void (*s_telemetry_callback)(void) = NULL;
 
 /* Credenciales TLS del broker local, cargadas de NVS (nunca en el código). */
 static char s_mqtt_user[MQTT_USER_MAX + 1];
@@ -157,7 +160,7 @@ esp_err_t mqtt_store_credentials(const uint8_t *blob, size_t len) {
   return ESP_OK;
 }
 
-#define PENDING_COUNT 16
+#define PENDING_COUNT MQTT_PENDING_COUNT
 #define EVENT_BYTES 384
 static SemaphoreHandle_t s_client_lock, s_pending_lock;
 static bool s_running;
@@ -332,6 +335,46 @@ static void reset_identity(esp_mqtt_event_handle_t event) {
   ESP_LOGI(TAG, "Restablecimiento de identidad: %s; Wi-Fi y firmware conservados", esp_err_to_name(err));
 }
 
+static void adjustment_result(const aforo_adjustment_t *command, uint8_t status) {
+  if (!s_client || !s_mqtt_connected || !s_registered) return;
+  char topic[MAX_TOPIC_LEN];
+  uint8_t result[AFORO_RESULT_BYTES] = {0x82, 1};
+  memcpy(result + 2, command->id, 16);
+  result[18] = status;
+  result[19] = command->occupancy;
+  result[20] = ld2450_occupancy();
+  snprintf(topic, sizeof(topic), "selfiq/%s/%s/%s/command/ack",
+           s_branch_id, s_esp_id, NODE_MODULE);
+  /* Nonblocking: the radar task must keep tracking while MQTT transmits. */
+  esp_mqtt_client_enqueue(s_client, topic, (const char *)result, sizeof(result), 1, 0, true);
+  if (status == 0 && mqtt_queue_value("occupancy", ld2450_occupancy()) == ESP_OK) {
+    /* Publish the actual committed reading now; normal reports remain at 30 s. */
+    snprintf(topic, sizeof(topic), "selfiq/%s/%s/%s/telemetry",
+             s_branch_id, s_esp_id, NODE_MODULE);
+    xSemaphoreTake(s_pending_lock, portMAX_DELAY);
+    char payload[EVENT_BYTES];
+    strcpy(payload, s_pending[0].payload);
+    xSemaphoreGive(s_pending_lock);
+    esp_mqtt_client_enqueue(s_client, topic, payload, 0, 1, 0, true);
+  }
+}
+
+static bool handle_adjustment(esp_mqtt_event_handle_t event) {
+  char topic[MAX_TOPIC_LEN], boot[17];
+  snprintf(topic, sizeof(topic), "selfiq/%s/%s/%s/command", s_branch_id, s_esp_id, NODE_MODULE);
+  if (!s_registered || event->topic_len != (int)strlen(topic) ||
+      memcmp(topic, event->topic, event->topic_len)) return false;
+  if (event->retain || event->current_data_offset != 0 ||
+      event->data_len != event->total_data_len) return true;
+  snprintf(boot, sizeof(boot), "%08lx%08lx", (unsigned long)s_boot[0], (unsigned long)s_boot[1]);
+  aforo_adjustment_t command;
+  if (!aforo_parse_adjustment((const uint8_t *)event->data, event->data_len, boot, &command))
+    return true;
+  if (ld2450_queue_adjustment(&command, adjustment_result) != ESP_OK)
+    adjustment_result(&command, 2);
+  return true;
+}
+
 static void mqtt_event(void *args, esp_event_base_t base, int32_t event_id,
                        void *event_data) {
   esp_mqtt_event_handle_t event = event_data;
@@ -364,6 +407,7 @@ static void mqtt_event(void *args, esp_event_base_t base, int32_t event_id,
     break;
   case MQTT_EVENT_DATA: {
     reset_identity(event);
+    if (handle_adjustment(event)) break;
     if (event->topic_len == (int)strlen(s_ack_topic) && s_ack_topic[0] &&
         !memcmp(event->topic, s_ack_topic, event->topic_len)) {
       if (event->current_data_offset == 0 &&
@@ -452,13 +496,11 @@ esp_err_t mqtt_queue_value(const char *event_type, double value) {
 
   xSemaphoreTake(s_pending_lock, portMAX_DELAY);
 
-  int slot = -1;
+  bool occupied[PENDING_COUNT];
   for (int i = 0; i < PENDING_COUNT; ++i) {
-    if (!s_pending[i].id[0]) {
-      slot = i;
-      break;
-    }
+    occupied[i] = s_pending[i].id[0] != 0;
   }
+  int slot = mqtt_pending_slot(event_type, occupied);
 
   if (slot < 0) {
     xSemaphoreGive(s_pending_lock);
@@ -484,9 +526,10 @@ esp_err_t mqtt_queue_value(const char *event_type, double value) {
     return ESP_ERR_INVALID_SIZE;
   }
 
+  char payload[EVENT_BYTES];
   written = snprintf(
-      s_pending[slot].payload,
-      sizeof(s_pending[slot].payload),
+      payload,
+      sizeof(payload),
       "{\"event_id\":\"%s\",\"event_type\":\"%s\",\"uptime_ms\":%llu,"
       "\"data\":{\"value\":%.9g}}",
       event_id,
@@ -495,16 +538,22 @@ esp_err_t mqtt_queue_value(const char *event_type, double value) {
       value);
 
   if (written < 0 ||
-      (size_t)written >= sizeof(s_pending[slot].payload)) {
+      (size_t)written >= sizeof(payload)) {
     xSemaphoreGive(s_pending_lock);
     return ESP_ERR_INVALID_SIZE;
   }
 
   // Marcar el espacio como ocupado solo cuando el mensaje está completo.
+  strcpy(s_pending[slot].payload, payload);
   strcpy(s_pending[slot].id, event_id);
 
   xSemaphoreGive(s_pending_lock);
   return ESP_OK;
+}
+
+void mqtt_set_telemetry_callback(void (*cb)(void)) {
+  /* Configure once from app_main, before mqtt_register_start creates the task. */
+  s_telemetry_callback = cb;
 }
 
 static void registration_retry(void *param) {
@@ -520,6 +569,10 @@ static void registration_retry(void *param) {
         else
           send_registration();
       } else {
+        /* Capture current counters immediately before the 30-second flush,
+         * rather than running two unsynchronized 30-second timers. */
+        if (s_telemetry_callback)
+          s_telemetry_callback();
         snprintf(topic, sizeof(topic), "selfiq/%s/%s/%s/status", s_branch_id,
                  s_esp_id, NODE_MODULE);
         esp_mqtt_client_publish(s_client, topic, "online", 6, 1, 0);

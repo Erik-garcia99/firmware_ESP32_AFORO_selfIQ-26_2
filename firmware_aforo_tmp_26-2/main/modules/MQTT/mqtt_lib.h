@@ -62,7 +62,7 @@
 #define MQTT_REGISTRATION_PAYLOAD_LEN (MQTT_REGISTRATION_BRANCH_OFFSET + UUID_TEXT_LEN)
 #define MQTT_REGISTRATION_BUFFER_SIZE (MQTT_REGISTRATION_PAYLOAD_LEN + TEXT_TERMINATOR_SIZE)
 #define MQTT_EVENT_TYPE_MAX_LEN 32U
-#define MQTT_RETRY_INTERVAL_MS 15000U
+#define MQTT_RETRY_INTERVAL_MS 30000U
 #define MQTT_RETRY_TASK_STACK 4096U
 #define MQTT_RETRY_TASK_PRIORITY 4U
 #define MQTT_KEEPALIVE_SEC 45U
@@ -73,6 +73,8 @@
 esp_err_t mqtt_register_start(const char *broker_ip, uint16_t broker_port);
 void mqtt_network_stop(void);
 bool mqtt_network_connected(void);
+/* Called before each telemetry flush. Set once before mqtt_register_start. */
+void mqtt_set_telemetry_callback(void (*cb)(void));
 /* Credenciales MQTT/TLS: sin ellas no se abre el broker (nunca texto plano). */
 bool mqtt_credentials_present(void);
 /* Parsea el bloque de aprovisionamiento, lo guarda en NVS y marca recarga. */

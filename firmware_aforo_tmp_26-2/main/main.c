@@ -174,19 +174,19 @@ static void dht11_telemetry_task(void *unused) {
 static void on_crossing(bool entry) {
   esp_err_t err = mqtt_queue_value(entry ? "entry" : "exit", 1.0);
   if (err != ESP_OK)
-    ESP_LOGD(TAG, "[LD2450] cruce no publicado: %s", esp_err_to_name(err));
+    ESP_LOGW(TAG, "[LD2450] cruce no encolado: %s; totales locales conservados",
+             esp_err_to_name(err));
   else
     ESP_LOGI(TAG, "[LD2450] %s detectada", entry ? "Entrada" : "Salida");
 }
 
-static void aforo_telemetry_task(void *unused) {
-  (void)unused;
-  while (1) {
-    mqtt_queue_value(LD2450_EVENT_OCCUPANCY, (double)ld2450_occupancy());
-    mqtt_queue_value("entries", (double)ld2450_entries());
-    mqtt_queue_value("exits", (double)ld2450_exits());
-    vTaskDelay(pdMS_TO_TICKS(LD2450_TELEMETRY_INTERVAL_MS));
-  }
+static void aforo_telemetry_report(void) {
+  esp_err_t occ = mqtt_queue_value(LD2450_EVENT_OCCUPANCY, (double)ld2450_occupancy());
+  esp_err_t entries = mqtt_queue_value("entries", (double)ld2450_entries());
+  esp_err_t exits = mqtt_queue_value("exits", (double)ld2450_exits());
+  if (occ != ESP_OK || entries != ESP_OK || exits != ESP_OK)
+    ESP_LOGW(TAG, "[LD2450] reporte no encolado: occupancy=%s entries=%s exits=%s",
+             esp_err_to_name(occ), esp_err_to_name(entries), esp_err_to_name(exits));
 }
 
 static bool provision_mqtt_credentials(void) {
@@ -222,16 +222,12 @@ void app_main(void) {
 
   ESP_ERROR_CHECK(ld2450_init());
   ld2450_set_crossing_callback(on_crossing);
+  mqtt_set_telemetry_callback(aforo_telemetry_report);
   
   if (xTaskCreate(ld2450_task, "ld2450_task", 4096, NULL, 5, NULL) != pdPASS){
     ESP_LOGE(TAG, "[LD2450] no se pudo crear tarea de radar");
   }
 
-  if (xTaskCreate(aforo_telemetry_task, "aforo_telemetry",
-                  LD2450_TELEMETRY_TASK_STACK_BYTES, NULL,
-                  LD2450_TELEMETRY_TASK_PRIORITY, NULL) != pdPASS){
-    ESP_LOGE(TAG, "[LD2450] no se pudo crear tarea de telemetria");
-  }
 
   if (xTaskCreate(battery_task, "battery", BATTERY_TASK_STACK_BYTES,
                   NULL, BATTERY_TASK_PRIORITY, NULL) != pdPASS){

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #define LD2450_CONFIRM_FRAMES  5    // ~0.5 s a 10 Hz; suficiente para una puerta
+#include "freertos/queue.h"
 #define LD2450_PI              3.14159265358979323846f
 
 static const char *TAG = "LD2450";
@@ -42,12 +43,33 @@ static int     s_frame_idx   = 0;
 static int     s_entries     = 0;
 static int     s_exits       = 0;
 static int     s_occupancy   = 0;
+static QueueHandle_t s_adjustments;
+static uint64_t s_last_adjustment_deadline;
+static struct {
+    int32_t entries, exits, occupancy;
+    uint8_t adjustment_id[16];
+    int32_t adjustment_value;
+} s_saved_aforo;
+typedef struct {
+    aforo_adjustment_t command;
+    void (*result)(const aforo_adjustment_t *, uint8_t);
+} adjustment_work_t;
 
 static void (*s_crossing_cb)(bool entry) = NULL;
 
 static void aforo_load_nvs(void) {
     nvs_handle_t h;
     if (nvs_open("aforo", NVS_READONLY, &h) != ESP_OK) return;
+    size_t size = sizeof(s_saved_aforo);
+    if (nvs_get_blob(h, "state", &s_saved_aforo, &size) == ESP_OK &&
+        size == sizeof(s_saved_aforo)) {
+        s_entries = s_saved_aforo.entries;
+        s_exits = s_saved_aforo.exits;
+        s_occupancy = s_saved_aforo.occupancy < 0 ? 0 : s_saved_aforo.occupancy;
+        nvs_close(h);
+        return;
+    }
+    memset(&s_saved_aforo, 0, sizeof(s_saved_aforo));
     int32_t e = 0, x = 0, o = 0;
     nvs_get_i32(h, "entries", &e);
     nvs_get_i32(h, "exits", &x);
@@ -59,14 +81,65 @@ static void aforo_load_nvs(void) {
     if (s_occupancy < 0) s_occupancy = 0;
 }
 
-static void aforo_save_nvs(void) {
+static esp_err_t aforo_save_nvs(void) {
     nvs_handle_t h;
-    if (nvs_open("aforo", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i32(h, "entries", s_entries);
-    nvs_set_i32(h, "exits", s_exits);
-    nvs_set_i32(h, "occ", s_occupancy);
-    nvs_commit(h);
+    esp_err_t err = nvs_open("aforo", NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    s_saved_aforo.entries = s_entries;
+    s_saved_aforo.exits = s_exits;
+    s_saved_aforo.occupancy = s_occupancy;
+    /* One blob atomically preserves counters and the last adjustment receipt. */
+    err = nvs_set_blob(h, "state", &s_saved_aforo, sizeof(s_saved_aforo));
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    return err;
+}
+
+esp_err_t ld2450_queue_adjustment(const aforo_adjustment_t *command,
+                                void (*result)(const aforo_adjustment_t *, uint8_t)) {
+    if (!s_adjustments || !command || !result ||
+        command->occupancy > AFORO_MAX_COUNT) return ESP_ERR_INVALID_ARG;
+    adjustment_work_t work = {.command = *command, .result = result};
+    return xQueueSend(s_adjustments, &work, 0) == pdTRUE ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static void process_adjustment(void) {
+    adjustment_work_t work;
+    if (xQueueReceive(s_adjustments, &work, 0) != pdTRUE) return;
+    aforo_adjustment_t *command = &work.command;
+    uint64_t now = (uint64_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
+    uint8_t status;
+    if (!memcmp(command->id, s_saved_aforo.adjustment_id, 16)) {
+        /* QoS retry must never reset a second time after someone has crossed. */
+        status = command->occupancy == s_saved_aforo.adjustment_value ? 0 : 3;
+    } else if (!aforo_deadline_valid(command->deadline_ms, now) ||
+               command->deadline_ms <= s_last_adjustment_deadline) {
+        status = 1;
+    } else {
+        int previous = s_occupancy;
+        uint8_t previous_id[16];
+        memcpy(previous_id, s_saved_aforo.adjustment_id, 16);
+        int32_t previous_value = s_saved_aforo.adjustment_value;
+        s_occupancy = command->occupancy;
+        memcpy(s_saved_aforo.adjustment_id, command->id, 16);
+        s_saved_aforo.adjustment_value = command->occupancy;
+        if (aforo_save_nvs() == ESP_OK) {
+            memset(s_tracks, 0, sizeof(s_tracks));
+            s_buf_len = 0;
+            uart_flush_input(LD2450_UART_PORT);
+            s_last_adjustment_deadline = command->deadline_ms;
+            status = 0;
+            ESP_LOGI(TAG, "Aforo ajustado %d -> %d; entradas/salidas conservadas",
+                     previous, s_occupancy);
+        } else {
+            s_occupancy = previous;
+            memcpy(s_saved_aforo.adjustment_id, previous_id, 16);
+            s_saved_aforo.adjustment_value = previous_value;
+            s_saved_aforo.occupancy = previous;
+            status = 4;
+        }
+    }
+    work.result(command, status);
 }
 
 // ROI activa (coordenadas nativas del radar, mm)
@@ -310,6 +383,8 @@ bool ld2450_parse_frame(const uint8_t *buf, ld2450_frame_t *out) {
  * Inicializa el UART.
  */
 esp_err_t ld2450_init(void) {
+    s_adjustments = xQueueCreate(1, sizeof(adjustment_work_t));
+    if (!s_adjustments) return ESP_ERR_NO_MEM;
     const uart_config_t cfg = {
         .baud_rate  = LD2450_UART_BAUD_RATE,
         .data_bits  = UART_DATA_8_BITS,
@@ -558,6 +633,7 @@ void ld2450_task(void *pvParameters) {
     ESP_LOGI(TAG, "Tarea de radar iniciada");
 
     while (1) {
+        process_adjustment();
         int n = uart_read_bytes(LD2450_UART_PORT, chunk, sizeof(chunk),
                                 pdMS_TO_TICKS(50));
         if (n > 0) {

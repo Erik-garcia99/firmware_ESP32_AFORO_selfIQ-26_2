@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include "driver/uart.h"
 #include "esp_err.h"
+#include "aforo_control.h"
 
 // Configuración por defecto (puedes sobreescribir en menuconfig)
 #define LD2450_UART_PORT        UART_NUM_1   // ESP32-C3 solo tiene UART0 y UART1
@@ -95,11 +96,12 @@
 #define LD2450_ROI_Y_MIN_MM               (-700)
 #define LD2450_ROI_Y_MAX_MM               ( 700)
 
-// Telemetría de aforo (F-05: conteo en tiempo real <= 2 s)
-#define LD2450_TELEMETRY_INTERVAL_MS      2000U   // una muestra cada 2 s
-#define LD2450_TELEMETRY_TASK_STACK_BYTES 3072U
-#define LD2450_TELEMETRY_TASK_PRIORITY    4U
+// El radar cuenta continuamente; MQTT solicita el reporte cada 30 s.
 #define LD2450_EVENT_OCCUPANCY            "occupancy"
+
+/* Applied only by the radar task, never concurrently with process_crossings. */
+esp_err_t ld2450_queue_adjustment(const aforo_adjustment_t *command,
+                                void (*result)(const aforo_adjustment_t *, uint8_t));
 
 // Dirección radial respecto al sensor (signo de la velocidad)
 typedef enum {
