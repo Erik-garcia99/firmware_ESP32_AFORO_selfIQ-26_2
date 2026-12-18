@@ -130,9 +130,9 @@ El tipo de módulo es `capacity_atmosphere`.
 
 | `event_type` | Significado | Generación en el código actual |
 | --- | --- | --- |
-| `occupancy` | Aforo estimado acumulado, no objetivos instantáneos del radar | Tarea periódica de aforo |
-| `entries` | Contador acumulado de entradas | Tarea periódica de aforo |
-| `exits` | Contador acumulado de salidas | Tarea periódica de aforo |
+| `occupancy` | Aforo estimado acumulado, no objetivos instantáneos del radar | Justo antes del envío MQTT, cada 30 s |
+| `entries` | Contador acumulado de entradas | Mismo reporte de 30 s |
+| `exits` | Contador acumulado de salidas | Mismo reporte de 30 s |
 | `entry` | Cruce de entrada detectado, valor 1 | Callback de cruce |
 | `exit` | Cruce de salida detectado, valor 1 | Callback de cruce |
 | `temperature` | Temperatura en °C | DHT11: pausa de 15 s entre ciclos y hasta 3 intentos de lectura |
@@ -141,6 +141,21 @@ El tipo de módulo es `capacity_atmosphere`.
 | `voltage_mv` | Voltaje estimado de batería en mV | Mismo ciclo de batería |
 
 Los periodos de las tareas no garantizan la misma cadencia de recepción en el broker: influyen la lectura, la conexión y la cola de envío. La tarea de batería está incorporada al código local; esto no acredita que esa versión esté flasheada ni que el circuito ADC esté montado.
+
+El conteo UART sigue siendo continuo: **30 s es el intervalo de envío, no de
+detección**. Las siete lecturas periódicas conservan solo su último valor pendiente
+(con un nuevo `event_id` al actualizarlo); no son un histórico de cada muestra.
+Tienen espacios propios, separados de los 64 disponibles para eventos de cruce.
+Los cruces se conservan individualmente hasta ACK; se reintentan en el siguiente
+envío de 30 s. La cola es RAM y finita: un reinicio pierde pendientes y más de 64
+cruces sin ACK pueden rechazar eventos nuevos, con aviso visible. Los contadores
+locales en NVS siguen conservándose y se vuelven a reportar tras reconectar.
+
+La app móvil consulta el aforo cada 30 s mientras está visible. Los dos ciclos no
+están sincronizados: el cambio puede tardar alrededor de un minuto, más la red y
+la sincronización del gateway, en aparecer. En el backend configurar
+`INFLUXDB_OCCUPANCY_STALE_SECONDS=90` si la instalación fijaba explícitamente el
+antiguo umbral de 20 s. No desactivar TLS ni borrar NVS para aplicar este cambio.
 
 ### Conteo de aforo
 
@@ -151,6 +166,29 @@ El LD2450 se lee por UART a 256000 baudios, 8N1. El firmware filtra objetivos po
 - Por ello, no debe asumirse que `occupancy == entries - exits` en cualquier historial.
 - El radar admite hasta tres objetivos por trama; eso no limita el aforo acumulado del establecimiento a tres personas.
 - Las coordenadas y tramas UART internas no aparecen en los payloads de ejemplo de telemetría; no confundir los contadores con posiciones medidas.
+
+### Ajustar la cantidad real sin borrar el equipo
+
+El comando `aforo.adjust` permite establecer el aforo actual (0–100) conservando
+entradas/salidas, Wi-Fi e identidad. Se ejecuta en la tarea del radar, se guarda
+en NVS y responde en `capacity_atmosphere/command/ack` solo después de confirmar
+la escritura. El gateway liga la orden a boot, UUID y un deadline corto; el nodo
+rechaza comandos retained, fragmentados, vencidos o de otro arranque. Duplicados
+no reaplican el ajuste tras nuevos cruces. No es el borrado de identidad de
+`control/command` ni un reinicio de la placa.
+
+Requiere actualizar también backend, servicio RPI y app móvil. La ficha de aforo
+ofrece confirmación explícita antes de establecer la cantidad real. Si no hay ACK,
+consultar el aforo antes de repetir. El ajuste no corrige errores de montaje o ROI.
+Al primer guardado se migran los contadores escalares antiguos a un blob NVS
+único, sin ponerlos en cero.
+
+Prueba del protocolo, persistencia, duplicados, fallo NVS y migración (host):
+
+```bash
+cd firmware_aforo_tmp_26-2
+python3 -m unittest discover -s main/tests -p 'test_aforo_adjustment.py' -v
+```
 
 ### DHT11 y batería: conexiones del código local
 
