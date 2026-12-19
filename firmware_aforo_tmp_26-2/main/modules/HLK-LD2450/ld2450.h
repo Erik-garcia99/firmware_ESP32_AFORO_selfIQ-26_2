@@ -96,7 +96,7 @@
 #define LD2450_ROI_Y_MIN_MM               (-700)
 #define LD2450_ROI_Y_MAX_MM               ( 700)
 
-// El radar cuenta continuamente; MQTT solicita el reporte cada 30 s.
+// El radar cuenta continuamente; MQTT solicita el reporte cada 15 s.
 #define LD2450_EVENT_OCCUPANCY            "occupancy"
 
 /* Applied only by the radar task, never concurrently with process_crossings. */

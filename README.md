@@ -130,9 +130,9 @@ El tipo de módulo es `capacity_atmosphere`.
 
 | `event_type` | Significado | Generación en el código actual |
 | --- | --- | --- |
-| `occupancy` | Aforo estimado acumulado, no objetivos instantáneos del radar | Justo antes del envío MQTT, cada 30 s |
-| `entries` | Contador acumulado de entradas | Mismo reporte de 30 s |
-| `exits` | Contador acumulado de salidas | Mismo reporte de 30 s |
+| `occupancy` | Aforo estimado acumulado, no objetivos instantáneos del radar | Justo antes del envío MQTT, cada 15 s |
+| `entries` | Contador acumulado de entradas | Mismo reporte de 15 s |
+| `exits` | Contador acumulado de salidas | Mismo reporte de 15 s |
 | `entry` | Cruce de entrada detectado, valor 1 | Callback de cruce |
 | `exit` | Cruce de salida detectado, valor 1 | Callback de cruce |
 | `temperature` | Temperatura en °C | DHT11: pausa de 15 s entre ciclos y hasta 3 intentos de lectura |
@@ -142,18 +142,20 @@ El tipo de módulo es `capacity_atmosphere`.
 
 Los periodos de las tareas no garantizan la misma cadencia de recepción en el broker: influyen la lectura, la conexión y la cola de envío. La tarea de batería está incorporada al código local; esto no acredita que esa versión esté flasheada ni que el circuito ADC esté montado.
 
-El conteo UART sigue siendo continuo: **30 s es el intervalo de envío, no de
+El conteo UART sigue siendo continuo: **15 s es el intervalo de envío, no de
 detección**. Las siete lecturas periódicas conservan solo su último valor pendiente
 (con un nuevo `event_id` al actualizarlo); no son un histórico de cada muestra.
 Tienen espacios propios, separados de los 64 disponibles para eventos de cruce.
 Los cruces se conservan individualmente hasta ACK; se reintentan en el siguiente
-envío de 30 s. La cola es RAM y finita: un reinicio pierde pendientes y más de 64
+envío de 15 s. La cola es RAM y finita: un reinicio pierde pendientes y más de 64
 cruces sin ACK pueden rechazar eventos nuevos, con aviso visible. Los contadores
 locales en NVS siguen conservándose y se vuelven a reportar tras reconectar.
 
-La app móvil consulta el aforo cada 30 s mientras está visible. Los dos ciclos no
-están sincronizados: el cambio puede tardar alrededor de un minuto, más la red y
-la sincronización del gateway, en aparecer. En el backend configurar
+La app móvil consulta el aforo cada 5 s tras finalizar la petición anterior,
+mientras está activa. Los ciclos no están sincronizados: las esperas nominales
+pueden sumar hasta unos 25 s (15 s del nodo, 5 s del gateway y 5 s de la app),
+más procesamiento, red y disponibilidad de la escritura en InfluxDB. No es un
+límite garantizado, especialmente con errores o cola pendiente. En el backend configurar
 `INFLUXDB_OCCUPANCY_STALE_SECONDS=90` si la instalación fijaba explícitamente el
 antiguo umbral de 20 s. No desactivar TLS ni borrar NVS para aplicar este cambio.
 

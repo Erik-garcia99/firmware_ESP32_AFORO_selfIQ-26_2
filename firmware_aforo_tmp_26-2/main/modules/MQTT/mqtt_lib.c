@@ -348,7 +348,7 @@ static void adjustment_result(const aforo_adjustment_t *command, uint8_t status)
   /* Nonblocking: the radar task must keep tracking while MQTT transmits. */
   esp_mqtt_client_enqueue(s_client, topic, (const char *)result, sizeof(result), 1, 0, true);
   if (status == 0 && mqtt_queue_value("occupancy", ld2450_occupancy()) == ESP_OK) {
-    /* Publish the actual committed reading now; normal reports remain at 30 s. */
+    /* Publish the actual committed reading now; normal reports remain at 15 s. */
     snprintf(topic, sizeof(topic), "selfiq/%s/%s/%s/telemetry",
              s_branch_id, s_esp_id, NODE_MODULE);
     xSemaphoreTake(s_pending_lock, portMAX_DELAY);
@@ -569,8 +569,8 @@ static void registration_retry(void *param) {
         else
           send_registration();
       } else {
-        /* Capture current counters immediately before the 30-second flush,
-         * rather than running two unsynchronized 30-second timers. */
+        /* Capture current counters immediately before the 15-second flush,
+         * rather than running two unsynchronized periodic timers. */
         if (s_telemetry_callback)
           s_telemetry_callback();
         snprintf(topic, sizeof(topic), "selfiq/%s/%s/%s/status", s_branch_id,
